@@ -26,6 +26,7 @@ ANNUAL_TARGETS = {
 }
 
 CATEGORIES = ['젖병', '젖꼭지', '바디워시', '물티슈', '젖병세정제', '청소솔', '기저귀']
+COMPANY_OPTIONS = ['엔젤', '엔젤엔손스', '종합']   # 종합이 제일 오른쪽
 DATA_DIR = Path(__file__).parent / 'data'
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -193,13 +194,34 @@ CAT_ICON = {
     '물티슈': '🧻', '젖병세정제': '🫧', '청소솔': '🪣', '기저귀': '👶'
 }
 
+# ─── 회사 구분 (엔젤 / 엔젤엔손스 / 종합) ───────────────────────────────────────
+# 기저귀 실적 중 record['diaper_as'] 가 엔젤엔손스(A&S) 몫, 나머지는 엔젤. 기저귀 타겟은 절반씩.
+# diaper_as 가 없는 달(A&S 원본 파일 없음)은 기저귀를 나누지 않는다.
+def company_view(company, month, rec=None):
+    """(카테고리 목록, 실적, 타겟) 반환. 해당 회사로 나눌 자료가 없으면 None"""
+    actual = dict(rec['actual']) if rec else {c: 0 for c in CATEGORIES}
+    target = dict(ANNUAL_TARGETS.get(month) or rec['target'])
+    if company == '종합':
+        return CATEGORIES, actual, target
+    split = rec is None or 'diaper_as' in rec
+    if company == '엔젤':
+        if not split:
+            return [c for c in CATEGORIES if c != '기저귀'], actual, target
+        actual['기저귀'] = actual.get('기저귀', 0) - (rec or {}).get('diaper_as', 0)
+        target['기저귀'] = target['기저귀'] / 2
+        return CATEGORIES, actual, target
+    if not split:
+        return None
+    return ['기저귀'], {'기저귀': (rec or {}).get('diaper_as', 0)}, {'기저귀': target['기저귀'] / 2}
+
+
 # ─── 달성률 바 HTML ────────────────────────────────────────────────────────────
-def render_bars(actual_data, target_data, date_label=""):
-    total_actual = sum(float(actual_data.get(c, 0)) for c in CATEGORIES)
-    total_target = sum(float(target_data.get(c, 1)) for c in CATEGORIES)
+def render_bars(actual_data, target_data, date_label="", categories=CATEGORIES):
+    total_actual = sum(float(actual_data.get(c, 0)) for c in categories)
+    total_target = sum(float(target_data.get(c, 1)) for c in categories)
     total_pct = total_actual / total_target * 100 if total_target else 0
     under_count = sum(
-        1 for c in CATEGORIES
+        1 for c in categories
         if round(float(actual_data.get(c, 0)) / float(target_data.get(c, 1)) * 100, 1) < 100.0
     )
 
@@ -228,7 +250,7 @@ def render_bars(actual_data, target_data, date_label=""):
     """
 
     items_html = ""
-    for cat in CATEGORIES:
+    for cat in categories:
         actual = float(actual_data.get(cat, 0))
         target = float(target_data.get(cat, 1))
         pct = actual / target * 100 if target else 0
@@ -310,7 +332,18 @@ if not st.session_state.get('role'):
 
 is_admin = st.session_state.get('role') == 'admin'
 
-st.title("📊 2026년 온라인 매출 달성 현황")
+# 제목 + 오른쪽 위 회사 스위치
+col_ttl, col_sw = st.columns([5, 2])
+with col_ttl:
+    st.title("📊 2026년 온라인 매출 달성 현황")
+with col_sw:
+    st.markdown("<style>.st-key-company_switch{display:flex;flex-direction:column;align-items:flex-end;padding:4px 2px;overflow:visible !important;}.st-key-company_switch *{overflow:visible !important;}.st-key-company_switch button[data-testid=\"stBaseButton-segmented_controlActive\"],.st-key-company_switch button[aria-checked=\"true\"],.st-key-company_switch button[data-selected=\"true\"]{background:#10b981 !important;border-color:#10b981 !important;color:#ffffff !important;}</style>"
+                "<div style='height:18px'></div>", unsafe_allow_html=True)
+    with st.container(key="company_switch"):
+        company = st.segmented_control("회사", COMPANY_OPTIONS, default="엔젤",
+                                       key="company", label_visibility="collapsed")
+company = company or "엔젤"
+suffix = "" if company == "종합" else f" · {company}"
 
 # ── 사이드바 ──────────────────────────────────────────────────────────────────
 with st.sidebar:
@@ -373,8 +406,13 @@ st.markdown("### 📅 월별 기록")
 cols = st.columns(12)
 for month, col in zip(range(1, 13), cols):
     with col:
-        if month in history:
-            pcts = list(history[month]['pct'].values())
+        view = company_view(company, month, history[month]) if month in history else None
+        if view:
+            cats, act, tgt = view
+            if company == '종합':
+                pcts = list(history[month]['pct'].values())
+            else:
+                pcts = [act.get(c, 0) / tgt[c] * 100 for c in cats if tgt.get(c)]
             avg = sum(pcts) / len(pcts) if pcts else 0
             icon = "✅" if avg >= 90 else "🟡" if avg >= 70 else "🔴"
             label = f"{icon} {month}월"
@@ -392,18 +430,24 @@ result = st.session_state.get('result')
 
 if view_month and view_month in history:
     rec = history[view_month]
-    st.subheader(f"📈 {view_month}월 달성 현황")
-    html = render_bars(rec['actual'], ANNUAL_TARGETS.get(view_month, rec['target']), rec.get('date_label', ''))
-    components.html(html, height=1000, scrolling=False)
+    st.subheader(f"📈 {view_month}월 달성 현황{suffix}")
+    view = company_view(company, view_month, rec)
+    if view is None:
+        st.info("이 달은 엔젤엔손스 매출을 따로 구분할 자료가 없습니다. '종합'에서 확인해 주세요.")
+    else:
+        cats, actual, target = view
+        if company == '엔젤' and '기저귀' not in cats:
+            st.caption("이 달은 기저귀를 회사별로 구분할 자료가 없어 기저귀를 제외했습니다. '종합'에서 확인해 주세요.")
+        html = render_bars(actual, target, rec.get('date_label', ''), cats)
+        components.html(html, height=1000 if len(cats) > 1 else 460, scrolling=False)
 
 elif view_month:
     # 데이터 없는 달 — 목표치만 표시
-    target = ANNUAL_TARGETS.get(view_month, {})
-    empty_actual = {c: 0 for c in CATEGORIES}
-    st.subheader(f"📈 {view_month}월 목표 현황")
+    cats, empty_actual, target = company_view(company, view_month)
+    st.subheader(f"📈 {view_month}월 목표 현황{suffix}")
     st.caption("아직 실적 데이터가 없습니다. 목표치만 표시합니다.")
-    html = render_bars(empty_actual, target, "")
-    components.html(html, height=1000, scrolling=False)
+    html = render_bars(empty_actual, target, "", cats)
+    components.html(html, height=1000 if len(cats) > 1 else 460, scrolling=False)
 
 elif result:
     month = result['month']
